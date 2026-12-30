@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Barro RC</title>
+<style>
+  body{margin:0;overflow:hidden;background:#8fb6d9;font-family:system-ui,sans-serif;color:#fff}
+  #hud{position:fixed;left:10px;top:10px;background:#0009;padding:10px 14px;border-radius:10px;font-size:14px;white-space:pre-line;line-height:1.5}
+  #btns{position:fixed;right:10px;top:10px;display:flex;flex-direction:column;gap:8px}
+  button{font-size:16px;padding:12px 18px;border:0;border-radius:10px;background:#f28c28;color:#111;font-weight:700}
+  button:disabled{opacity:.5}
+  #help{position:fixed;left:10px;bottom:10px;background:#0009;padding:8px 12px;border-radius:10px;font-size:12px}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<div id="hud">Cargando…</div>
+<div id="btns"><button id="vr" disabled>Jugar en VR</button><button id="mr" disabled>Maqueta en tu pieza (MR)</button></div>
+<div id="help">PC: WASD manejar · E malacate · Q 4x4 · F bloqueo · G baja · R enderezar</div>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- mapa ----------
+const N=161, HALF=80, WATER=-1.1;
+const H=new Float32Array(N*N), MUD=new Float32Array(N*N), RUT=new Float32Array(N*N);
+const clamp=THREE.MathUtils.clamp, smooth=THREE.MathUtils.smoothstep;
+function hash(x,z){const s=Math.sin(x*127.1+z*311.7)*43758.5453;return s-Math.floor(s)}
+function noise(x,z){const i=Math.floor(x),j=Math.floor(z),u=smooth(x-i,0,1),v=smooth(z-j,0,1);
+  return THREE.MathUtils.lerp(THREE.MathUtils.lerp(hash(i,j),hash(i+1,j),u),THREE.MathUtils.lerp(hash(i,j+1),hash(i+1,j+1),u),v)}
+const BASE={x:0,z:55,name:'Base'};
+const ZONES=[{x:-50,z:-45,name:'Aserradero'},{x:52,z:-50,name:'Antena'},{x:55,z:20,name:'Puesto'}];
+const riverZ=x=>-8+Math.sin(x*.05)*12;
+for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+  const x=i-HALF,z=j-HALF,k=j*N+i;
+  let h=noise(x*.035+9,z*.035+3)*7+noise(x*.11,z*.11)*1.8+noise(x*.4,z*.4)*.25-4;
+  const river=1-smooth(Math.abs(z-riverZ(x)),3,10);
+  h=THREE.MathUtils.lerp(h,-2.1+noise(x*.3,z*.3)*.4,river);
+  if(Math.abs(x+18)<5||Math.abs(x-30)<4) h=Math.max(h,-1.6); // vados
+  let flat=0;
+  for(const p of [BASE,...ZONES]){const f=1-smooth(Math.hypot(x-p.x,z-p.z),5,11);h=THREE.MathUtils.lerp(h,.2,f);flat=Math.max(flat,f)}
+  H[k]=h;
+  let m=smooth(noise(x*.06+40,z*.06+17),.52,.72);
+  m=Math.max(m,(1-smooth(Math.abs(z-riverZ(x)),7,14))*.7);
+  MUD[k]=m*(1-flat);
+}
+function grid(a,x,z){
+  const gx=clamp(x+HALF,0,N-1.001),gz=clamp(z+HALF,0,N-1.001),i=gx|0,j=gz|0,u=gx-i,v=gz-j,k=j*N+i;
+  return (a[k]*(1-u)+a[k+1]*u)*(1-v)+(a[k+N]*(1-u)+a[k+N+1]*u)*v;
+}
+const rocks=[],trees=[];
+function clearOf(x,z,r){return [BASE,...ZONES].every(p=>Math.hypot(x-p.x,z-p.z)>r)}
+for(let n=0;rocks.length<110&&n<2000;n++){const x=hash(n,1)*150-75,z=hash(n,2)*150-75;
+  if(clearOf(x,z,11))rocks.push({x,z,r:.5+hash(n,3)*1.1,y:grid(H,x,z)-.25})}
+for(let n=0;trees.length<150&&n<3000;n++){const x=hash(n,4)*152-76,z=hash(n,5)*152-76;
+  if(clearOf(x,z,12)&&grid(H,x,z)>-1&&grid(MUD,x,z)<.4)trees.push({x,z,y:grid(H,x,z)})}
+function ground(x,z){
+  let h=grid(H,x,z)-grid(RUT,x,z);
+  for(const r of rocks){const dx=x-r.x,dz=z-r.z,d=dx*dx+dz*dz,R=r.r*r.r;
+    if(d<R)h=Math.max(h,r.y+Math.sqrt(R-d)*.85)}
+  return h;
+}
+const _n=new THREE.Vector3();
+function normal(x,z){const e=.35;return _n.set(ground(x-e,z)-ground(x+e,z),2*e,ground(x,z-e)-ground(x,z+e)).normalize()}
+
+// ---------- escena ----------
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene(),SKY=new THREE.Color(0x8fb6d9);scene.background=SKY;
+const camera=new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.05,600);scene.add(camera);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+scene.add(new THREE.HemisphereLight(0xdfefff,0x55432c,1.6));
+const sun=new THREE.DirectionalLight(0xfff0d8,1.8);sun.position.set(3,6,2);scene.add(sun);
+const world=new THREE.Group();scene.add(world);
+const mat=(c,o={})=>new THREE.MeshLambertMaterial({color:c,...o});
+
+const tg=new THREE.PlaneGeometry(N-1,N-1,N-1,N-1);tg.rotateX(-Math.PI/2);
+const pos=tg.attributes.position,col=new Float32Array(N*N*3);tg.setAttribute('color',new THREE.BufferAttribute(col,3));
+const grass=new THREE.Color(0x5d7f36),dry=new THREE.Color(0x9a8a55),mud=new THREE.Color(0x4a3320),wet=new THREE.Color(0x24170d),c=new THREE.Color();
+function paint(k){
+  pos.setY(k,H[k]-RUT[k]);
+  c.copy(grass).lerp(dry,hash(k,7)*.35+smooth(H[k],0,3)*.5).lerp(mud,MUD[k]).lerp(wet,clamp(RUT[k]*2,0,1));
+  col.set([c.r,c.g,c.b],k*3);
+}
+for(let k=0;k<N*N;k++)paint(k);
+tg.computeVertexNormals();
+world.add(new THREE.Mesh(tg,mat(0xffffff,{vertexColors:true})));
+const water=new THREE.Mesh(new THREE.PlaneGeometry(N-1,N-1).rotateX(-Math.PI/2),mat(0x3b6f86,{transparent:true,opacity:.65}));
+water.position.y=WATER;world.add(water);
+const slab=new THREE.Mesh(new THREE.BoxGeometry(N-1,3,N-1),mat(0x3a281a));slab.position.y=-7;world.add(slab);
+
+const dummy=new THREE.Object3D();
+function instances(geo,color,list,fn){const m=new THREE.InstancedMesh(geo,mat(color,{flatShading:true}),list.length);
+  list.forEach((o,i)=>{dummy.rotation.set(0,0,0);dummy.scale.set(1,1,1);fn(o,i);dummy.updateMatrix();m.setMatrixAt(i,dummy.matrix)});world.add(m)}
+instances(new THREE.DodecahedronGeometry(1),0x77736c,rocks,(r,i)=>{dummy.position.set(r.x,r.y,r.z);dummy.scale.set(r.r,r.r*.85,r.r);dummy.rotation.y=i});
+instances(new THREE.CylinderGeometry(.3,.45,3,6),0x5a3d25,trees,t=>dummy.position.set(t.x,t.y+1.5,t.z));
+instances(new THREE.ConeGeometry(1.7,4.5,7),0x2f5a33,trees,t=>dummy.position.set(t.x,t.y+5,t.z));
+
+function beacon(p,color){const g=new THREE.Group();
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(5,.25,6,40).rotateX(Math.PI/2),new THREE.MeshBasicMaterial({color}));
+  const pole=new THREE.Mesh(new THREE.CylinderGeometry(.15,.15,9),mat(0xdddddd));pole.position.set(4.6,4.5,0);
+  const flag=new THREE.Mesh(new THREE.BoxGeometry(3,1.8,.15),new THREE.MeshBasicMaterial({color}));flag.position.set(3,8,0);
+  g.add(ring,pole,flag);g.position.set(p.x,.35,p.z);world.add(g);return g}
+beacon(BASE,0x3aa0ff);ZONES.forEach(z=>beacon(z,0xf2c12e));
+const marker=new THREE.Mesh(new THREE.ConeGeometry(1.2,3,4).rotateX(Math.PI),new THREE.MeshBasicMaterial({color:0xff3b30}));world.add(marker);
+
+// ---------- camioneta ----------
+const truck=new THREE.Group();world.add(truck);
+function box(w,h,d,color,x,y,z,parent=truck){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(color));m.position.set(x,y,z);parent.add(m);return m}
+// el frente es -Z
+box(2.2,.35,4.6,0x222222,0,0,0);
+box(2.3,.8,1.4,0xd9481c,0,.55,-1.6);
+box(2.3,1.5,1.5,0xd9481c,0,.95,-.2);
+box(2.34,.6,1.2,0x9fd0e8,0,1.25,-.25);
+box(2.3,.45,1.7,0x8c2f12,0,.4,1.45);
+box(2.5,.25,.3,0x111111,0,.05,-2.35);
+box(.05,2.2,.05,0x111111,.9,2.4,.4);box(.25,.18,.05,0xffd400,1.03,3.4,.4);
+const cargo=box(1.8,.9,1.4,0xb98a4e,0,1.1,1.45);cargo.visible=false;
+const WR=.75,REST=.9;
+const wheels=[[-1.35,-1.55],[1.35,-1.55],[-1.35,1.55],[1.35,1.55]].map(([x,z],i)=>{
+  const hub=new THREE.Group(),spin=new THREE.Group();hub.add(spin);truck.add(hub);
+  spin.add(new THREE.Mesh(new THREE.CylinderGeometry(WR,WR,.6,14).rotateZ(Math.PI/2),mat(0x151515,{flatShading:true})));
+  spin.add(new THREE.Mesh(new THREE.CylinderGeometry(.32,.32,.64,8).rotateZ(Math.PI/2),mat(0xbbbbbb)));
+  for(let a=0;a<8;a++){const t=box(.66,.16,.2,0x222222,0,Math.cos(a*Math.PI/4)*WR,Math.sin(a*Math.PI/4)*WR,spin);t.rotation.x=a*Math.PI/4}
+  return {local:new THREE.Vector3(x,.1,z),hub,spin,front:i<2,len:REST,slip:0,omega:0};
+});
+const cable=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3()]),new THREE.LineBasicMaterial({color:0xffee55}));
+cable.frustumCulled=false;world.add(cable);
+
+// ---------- física ----------
+const MASS=1500,G=9.8,INV_I=new THREE.Vector3(1/3200,1/3600,1/1500);
+const body={p:new THREE.Vector3(),q:new THREE.Quaternion(),v:new THREE.Vector3(),w:new THREE.Vector3()};
+const state={awd:false,lock:false,low:false,winch:null,battery:100,load:false,job:0,done:0,time:0,msg:'Cargá en la base (anillo azul).',steer:0};
+function place(x,z,yaw){body.p.set(x,ground(x,z)+2,z);body.q.setFromAxisAngle(new THREE.Vector3(0,1,0),yaw);body.v.set(0,0,0);body.w.set(0,0,0);state.winch=null}
+place(BASE.x,BASE.z,0);
+const F=new THREE.Vector3(),T=new THREE.Vector3(),r=new THREE.Vector3(),vp=new THREE.Vector3(),f=new THREE.Vector3(),fw=new THREE.Vector3(),sd=new THREE.Vector3(),up=new THREE.Vector3(),tmp=new THREE.Vector3(),qi=new THREE.Quaternion(),dq=new THREE.Quaternion();
+const pointVel=(rel,out)=>out.copy(body.w).cross(rel).add(body.v);
+function apply(force,rel){F.add(force);T.add(tmp.copy(rel).cross(force))}
+const HULL=[];for(const x of [-1.15,1.15])for(const [y,z] of [[-.1,-2.4],[-.1,2.3],[1.7,-.9],[1.7,.5],[-.2,0]])HULL.push(new THREE.Vector3(x,y,z));
+
+function step(dt,input){
+  F.set(0,-MASS*G,0);T.set(0,0,0);
+  up.set(0,1,0).applyQuaternion(body.q);
+  const power=state.battery>0?1:.25, top=state.low?6:14, drive=(state.low?17000:10000)*power;
+  const throttle=input.gas-input.back;
+  const contacts=[];
+  for(const w of wheels){
+    r.copy(w.local).applyQuaternion(body.q);
+    const hx=body.p.x+r.x,hy=body.p.y+r.y,hz=body.p.z+r.z;
+    const m=grid(MUD,hx,hz), sink=m*.3;
+    const gap=up.y>.3?(hy-(ground(hx,hz)-sink)-WR)/up.y:99;
+    w.len=clamp(gap,.15,REST);
+    if(gap>=REST){w.omega=THREE.MathUtils.lerp(w.omega,throttle*top/WR,dt*4);continue}
+    const n=normal(hx,hz).clone();
+    const rel=r.clone().addScaledVector(up,-(w.len+WR*.6));
+    pointVel(rel,vp);
+    const comp=REST-gap;
+    const N_=clamp(comp*11000-vp.dot(n)*2200,0,16000);
+    const wetness=hy-WR<WATER?.8:1;
+    const mu=(1.25-m*.75)*wetness;
+    contacts.push({w,n,rel,v:vp.clone(),N:N_,grip:mu*N_,m,x:hx,z:hz});
+  }
+  const driven=contacts.filter(k=>state.awd||!k.w.front);
+  const count=state.awd?4:2;
+  // diferencial abierto: la rueda con menos agarre limita a todo el eje
+  const axleGrip=front=>{const a=contacts.filter(k=>k.w.front===front);return a.length<2?250:Math.min(a[0].grip,a[1].grip)};
+  for(const k of contacts){
+    const {w,n,rel,v,N:load,grip,m}=k;
+    f.copy(n).multiplyScalar(load);apply(f,rel);
+    const ang=w.front?state.steer:0;
+    fw.set(-Math.sin(ang),0,-Math.cos(ang)).applyQuaternion(body.q);
+    fw.addScaledVector(n,-fw.dot(n)).normalize();
+    sd.copy(fw).cross(n).normalize();
+    const vf=v.dot(fw),vs=v.dot(sd);
+    let flat=clamp(-vs*MASS*1.8,-grip,grip);
+    let flong=0,spin=0;
+    if(driven.includes(k)){
+      const want=throttle*drive/count*clamp(1-vf*Math.sign(throttle)/top,0,1);
+      const limit=state.lock?grip:Math.min(grip,axleGrip(w.front)*1.1);
+      flong=clamp(want,-limit,limit);
+      spin=Math.max(0,Math.abs(want)-limit)/2500;
+    }
+    if(Math.abs(throttle)<.05) flong=clamp(-vf*MASS*.8,-grip*.6,grip*.6);
+    flong-=vf*(40+m*m*650); // resistencia del barro
+    w.slip=spin;w.omega=vf/WR+spin*6*Math.sign(throttle);
+    f.copy(fw).multiplyScalar(flong).addScaledVector(sd,flat);
+    apply(f,rel);
+    // huellas
+    if(m>.25&&(Math.abs(vf)>.4||spin>.1)) dig(k.x,k.z,dt*m*(.05+Math.abs(vf)*.012+spin*.25));
+  }
+  // chasis contra el suelo
+  for(const h of HULL){
+    r.copy(h).applyQuaternion(body.q);
+    const x=body.p.x+r.x,y=body.p.y+r.y,z=body.p.z+r.z,d=ground(x,z)-y;
+    if(d>0){const n=normal(x,z);pointVel(r,vp);
+      const N_=clamp(d*22000-vp.dot(n)*2500,0,30000);
+      f.copy(n).multiplyScalar(N_);
+      vp.addScaledVector(n,-vp.dot(n));
+      f.addScaledVector(vp,-Math.min(1400,N_*.5/(vp.length()+.1)));
+      apply(f,r)}
+    for(const t of trees){const dx=x-t.x,dz=z-t.z,dd=Math.hypot(dx,dz);
+      if(dd<.55&&y<t.y+3){pointVel(r,vp);f.set(dx/(dd||1),0,dz/(dd||1));
+        f.multiplyScalar(Math.max(0,(.55-dd)*40000-vp.dot(f)*3000));apply(f,r)}}
+  }
+  if(state.winch){
+    r.set(0,0,-2.4).applyQuaternion(body.q);
+    tmp.set(state.winch.x,state.winch.y+1,state.winch.z).sub(body.p).sub(r);
+    const d=tmp.length();
+    if(d<2.5)state.winch=null;
+    else{f.copy(tmp).multiplyScalar(1/d);pointVel(r,vp);
+      f.multiplyScalar(clamp(13000-vp.dot(f)*5000,0,16000));apply(f,r)}
+  }
+  // agua y rozamiento
+  const sub=clamp((WATER-body.p.y+.8)/1.6,0,1);
+  F.addScaledVector(body.v,-(25+sub*900));F.y+=sub*MASS*G*.35;
+  body.v.addScaledVector(F,dt/MASS);
+  qi.copy(body.q).invert();
+  T.applyQuaternion(qi).multiply(INV_I).applyQuaternion(body.q);
+  body.w.addScaledVector(T,dt).multiplyScalar(1-dt*(.8+sub*2));
+  body.p.addScaledVector(body.v,dt);
+  dq.set(body.w.x*dt/2,body.w.y*dt/2,body.w.z*dt/2,0).multiply(body.q);
+  body.q.x+=dq.x;body.q.y+=dq.y;body.q.z+=dq.z;body.q.w+=dq.w;body.q.normalize();
+  body.p.x=clamp(body.p.x,-HALF+2,HALF-2);body.p.z=clamp(body.p.z,-HALF+2,HALF-2);
+}
+let dirty=false;
+function dig(x,z,amount){
+  const i=Math.round(x+HALF),j=Math.round(z+HALF);if(i<0||j<0||i>=N||j>=N)return;
+  const k=j*N+i;if(RUT[k]<.55){RUT[k]=Math.min(.55,RUT[k]+amount);paint(k);dirty=true}
+}
+
+// ---------- juego ----------
+const target=()=>state.load?ZONES[state.job%ZONES.length]:BASE;
+function game(dt,input){
+  state.steer=THREE.MathUtils.lerp(state.steer,-input.steer*.55,Math.min(1,dt*7));
+  state.battery=Math.max(0,state.battery-dt*(Math.abs(input.gas-input.back)*(state.awd?.4:.28)+(state.winch?.6:0)));
+  state.time+=dt;
+  const p=body.p,slow=body.v.length()<1.5,t=target();
+  if(Math.hypot(p.x-BASE.x,p.z-BASE.z)<6&&slow)state.battery=Math.min(100,state.battery+dt*20);
+  if(slow&&Math.hypot(p.x-t.x,p.z-t.z)<5){
+    if(!state.load){state.load=true;state.msg='Carga lista. Llevala a: '+ZONES[state.job%ZONES.length].name}
+    else{state.load=false;state.job++;state.done++;state.msg='¡Entregado! Volvé a la base.'}
+    cargo.visible=state.load;
+  }
+}
+function action(a){
+  if(a==='awd'){state.awd=!state.awd}
+  if(a==='lock'){state.lock=!state.lock}
+  if(a==='low'){state.low=!state.low}
+  if(a==='reset'){const e=new THREE.Euler().setFromQuaternion(body.q,'YXZ');place(body.p.x,body.p.z,e.y)}
+  if(a==='winch'){
+    if(state.winch){state.winch=null;return}
+    const ahead=new THREE.Vector3(0,0,-1).applyQuaternion(body.q);let best=null,bd=1e9;
+    for(const t of trees){const dx=t.x-body.p.x,dz=t.z-body.p.z,d=Math.hypot(dx,dz);
+      const score=d*(2-(dx*ahead.x+dz*ahead.z)/d);
+      if(d>3&&d<28&&score<bd){best=t;bd=score}}
+    state.winch=best;if(!best)state.msg='No hay árbol cerca para el malacate.';
+  }
+}
+function status(){
+  const t=target(),km=Math.round(Math.hypot(body.p.x-t.x,body.p.z-t.z)),on=v=>v?'SÍ':'no';
+  return `${state.msg}\nDestino: ${t.name} (${km} m)\nBatería ${state.battery.toFixed(0)}%  ·  Entregas ${state.done}\n4x4 ${on(state.awd)}  ·  Bloqueo ${on(state.lock)}  ·  Baja ${on(state.low)}\nMalacate ${state.winch?'ENGANCHADO':'libre'}`;
+}
+
+// ---------- panel en VR ----------
+const cv=document.createElement('canvas');cv.width=512;cv.height=320;
+const cx=cv.getContext('2d'),tex=new THREE.CanvasTexture(cv);tex.colorSpace=THREE.SRGBColorSpace;
+const panel=new THREE.Mesh(new THREE.PlaneGeometry(.24,.15),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false}));
+panel.position.set(0,.11,-.03);panel.rotation.x=-.6;panel.renderOrder=9;panel.visible=false;
+const grips=[0,1].map(i=>{const g=renderer.xr.getControllerGrip(i);scene.add(g);g.add(box(.035,.035,.1,0x333333,0,0,0,g));
+  g.addEventListener('connected',e=>{if(e.data.handedness==='left')g.add(panel)});return g});
+function drawPanel(){
+  cx.clearRect(0,0,512,320);cx.fillStyle='rgba(0,0,0,.75)';cx.fillRect(0,0,512,320);
+  cx.fillStyle='#fff';cx.font='24px sans-serif';
+  [...status().split('\n'),'Gatillos: acelerar / atrás','A malacate · B 4x4 · X bloqueo','Y enderezar · stick izq. click: baja','Grip der.: ir hasta la camioneta'].forEach((l,i)=>cx.fillText(l,14,32+i*33));
+  tex.needsUpdate=true;
+}
+
+// ---------- sesiones XR ----------
+let mode='flat';const view={rot:0,h:.75};
+const head=new THREE.Vector3(),look=new THREE.Vector3();
+function goToTruck(){
+  const cam=renderer.xr.getCamera();cam.getWorldPosition(head);cam.getWorldDirection(look);look.y=0;look.normalize();
+  const s=world.scale.x,x=head.x+look.x*1.8,z=head.z+look.z*1.8;
+  world.position.set(x-body.p.x*s,-ground(body.p.x,body.p.z)*s,z-body.p.z*s);
+}
+function diorama(){
+  const s=.01;world.scale.setScalar(s);world.rotation.y=view.rot;world.position.set(0,view.h,-1.1);
+}
+let needsPlace=false;
+async function enter(type){
+  try{
+    const session=await navigator.xr.requestSession(type,{requiredFeatures:['local-floor']});
+    renderer.xr.setReferenceSpaceType('local-floor');
+    mode=type==='immersive-ar'?'mr':'vr';
+    if(mode==='mr'){scene.background=null;slab.visible=true;diorama()}
+    else{scene.background=SKY;world.scale.setScalar(.1);world.rotation.y=0;needsPlace=true}
+    panel.visible=true;
+    session.addEventListener('end',()=>{mode='flat';panel.visible=false;scene.background=SKY;
+      world.scale.setScalar(1);world.position.set(0,0,0);world.rotation.set(0,0,0)});
+    await renderer.xr.setSession(session);
+  }catch(e){state.msg='No se pudo abrir XR: '+e.message}
+}
+for(const [id,type] of [['vr','immersive-vr'],['mr','immersive-ar']]){
+  const b=document.getElementById(id);b.onclick=()=>enter(type);
+  navigator.xr?.isSessionSupported(type).then(ok=>b.disabled=!ok).catch(()=>{});
+}
+
+// ---------- controles ----------
+const keys={};
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.repeat)return;
+  const a={KeyE:'winch',KeyQ:'awd',KeyF:'lock',KeyG:'low',KeyR:'reset'}[e.code];if(a)action(a)});
+addEventListener('keyup',e=>keys[e.code]=false);
+const prev={};
+function readInput(dt){
+  const i={gas:keys.KeyW?1:0,back:keys.KeyS?1:0,steer:(keys.KeyD?1:0)-(keys.KeyA?1:0)};
+  for(const src of renderer.xr.getSession()?.inputSources??[]){
+    const gp=src.gamepad;if(!gp)continue;
+    const left=src.handedness==='left',b=n=>!!gp.buttons[n]?.pressed,sx=gp.axes[2]??0,sy=gp.axes[3]??0;
+    const once=(n,fn)=>{const key=src.handedness+n;if(b(n)&&!prev[key])fn();prev[key]=b(n)};
+    if(left){
+      if(Math.abs(sx)>.12)i.steer=sx;
+      i.back=Math.max(i.back,gp.buttons[0]?.value??0);
+      once(4,()=>action('lock'));once(5,()=>action('reset'));once(3,()=>action('low'));
+    }else{
+      i.gas=Math.max(i.gas,gp.buttons[0]?.value??0);
+      once(4,()=>action('winch'));once(5,()=>action('awd'));once(1,()=>{if(mode==='vr')goToTruck()});
+      if(mode==='mr'){if(Math.abs(sx)>.25)view.rot+=sx*dt*1.5;if(Math.abs(sy)>.25)view.h=clamp(view.h-sy*dt*.4,0,1.4);diorama()}
+    }
+  }
+  return i;
+}
+
+// ---------- loop ----------
+const clock=new THREE.Clock(),hud=document.getElementById('hud');let ui=0,norm=0;
+const camPos=new THREE.Vector3(0,12,75),back=new THREE.Vector3();
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),1/30),input=readInput(dt);
+  const n=Math.ceil(dt/(1/240));for(let s=0;s<n;s++)step(dt/n,input);
+  game(dt,input);
+  truck.position.copy(body.p);truck.quaternion.copy(body.q);
+  for(const w of wheels){w.hub.position.set(w.local.x,w.local.y-w.len,w.local.z);w.hub.rotation.y=w.front?state.steer:0;w.spin.rotation.x-=w.omega*dt}
+  cable.visible=!!state.winch;
+  if(state.winch){const a=cable.geometry.attributes.position;tmp.set(0,0,-2.4).applyQuaternion(body.q).add(body.p);
+    a.setXYZ(0,tmp.x,tmp.y,tmp.z);a.setXYZ(1,state.winch.x,state.winch.y+1,state.winch.z);a.needsUpdate=true}
+  const t=target();marker.position.set(t.x,10+Math.sin(state.time*3),t.z);marker.rotation.y+=dt*2;
+  norm+=dt;if(dirty&&norm>.15){pos.needsUpdate=true;tg.attributes.color.needsUpdate=true;tg.computeVertexNormals();dirty=false;norm=0}
+  if(mode==='flat'){
+    back.set(0,0,1).applyQuaternion(body.q);back.y=0;back.normalize().multiplyScalar(13).add(body.p);
+    back.y=Math.max(body.p.y+6,ground(back.x,back.z)+3);
+    camPos.lerp(back,Math.min(1,dt*3));camera.position.copy(camPos);camera.lookAt(body.p);
+  }else if(mode==='vr'&&renderer.xr.isPresenting){
+    if(needsPlace){if(renderer.xr.getCamera().position.y>.2){goToTruck();needsPlace=false}}
+    else{renderer.xr.getCamera().getWorldPosition(head);truck.getWorldPosition(look);
+      if(Math.hypot(look.x-head.x,look.z-head.z)>4.5)goToTruck()} // salto, no deslizamiento: marea menos
+  }
+  ui+=dt;if(ui>.2){ui=0;hud.textContent=status();if(mode!=='flat')drawPanel()}
+  renderer.render(scene,camera);
+});
+window.__game={body,state,keys,action};
+</script>
+</body>
+</html>
